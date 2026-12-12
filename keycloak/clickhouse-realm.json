@@ -1,0 +1,79 @@
+{
+  "realm": "clickhouse",
+  "enabled": true,
+  "sslRequired": "none",
+  "registrationAllowed": false,
+  "verifyEmail": false,
+  "resetPasswordAllowed": false,
+  "groups": [
+    { "name": "clickhouse-admin" },
+    { "name": "clickhouse-analyst" }
+  ],
+  "clients": [
+    {
+      "clientId": "clickhouse",
+      "name": "ClickHouse gateway",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": false,
+      "secret": "clickhouse-secret",
+      "directAccessGrantsEnabled": true,
+      "standardFlowEnabled": false,
+      "serviceAccountsEnabled": false,
+      "protocolMappers": [
+        {
+          "name": "audience",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "consentRequired": false,
+          "config": {
+            "included.client.audience": "clickhouse",
+            "id.token.claim": "false",
+            "access.token.claim": "true"
+          }
+        },
+        {
+          "name": "groups",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-group-membership-mapper",
+          "consentRequired": false,
+          "config": {
+            "full.path": "false",
+            "id.token.claim": "true",
+            "access.token.claim": "true",
+            "claim.name": "groups",
+            "userinfo.token.claim": "true"
+          }
+        }
+      ]
+    }
+  ],
+  "users": [
+    {
+      "username": "anna",
+      "email": "anna@example.com",
+      "firstName": "Anna",
+      "lastName": "Admin",
+      "enabled": true,
+      "emailVerified": true,
+      "requiredActions": [],
+      "groups": ["/clickhouse-admin"],
+      "credentials": [
+        { "type": "password", "value": "anna", "temporary": false }
+      ]
+    },
+    {
+      "username": "boris",
+      "email": "boris@example.com",
+      "firstName": "Boris",
+      "lastName": "Analyst",
+      "enabled": true,
+      "emailVerified": true,
+      "requiredActions": [],
+      "groups": ["/clickhouse-analyst"],
+      "credentials": [
+        { "type": "password", "value": "boris", "temporary": false }
+      ]
+    }
+  ]
+}
