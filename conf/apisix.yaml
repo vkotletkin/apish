@@ -1,0 +1,212 @@
+# File-driven standalone config. APISIX reloads this file when it changes.
+# Values with ${{VAR:=default}} are substituted from the process environment.
+# $ENV://VAR is resolved at request time by the plugin (Keycloak / Kafka strings).
+
+routes:
+  - id: gateway-health
+    name: gateway-health
+    uri: /health
+    priority: 20
+    methods: [GET]
+    plugins:
+      mocking:
+        delay: 0
+        response_status: 200
+        content_type: text/plain
+        response_example: "ok\n"
+    upstream:
+      type: roundrobin
+      scheme: ${{CLICKHOUSE_SCHEME:=http}}
+      pass_host: node
+      nodes:
+        "${{CLICKHOUSE_UPSTREAM:=clickhouse:8123}}": 1
+
+  - id: clickhouse-ping
+    name: clickhouse-ping
+    uri: /ping
+    priority: 10
+    methods: [GET]
+    plugins:
+      limit-count:
+        count: 60
+        time_window: 60
+        key_type: var
+        key: remote_addr
+        policy: local
+        rejected_code: 429
+        show_limit_quota_header: true
+    upstream:
+      type: roundrobin
+      scheme: ${{CLICKHOUSE_SCHEME:=http}}
+      pass_host: node
+      timeout:
+        connect: 2
+        send: ${{UPSTREAM_SEND_TIMEOUT:=60}}
+        read: ${{UPSTREAM_READ_TIMEOUT:=300}}
+      nodes:
+        "${{CLICKHOUSE_UPSTREAM:=clickhouse:8123}}": 1
+
+  - id: clickhouse-query
+    name: clickhouse-query
+    uri: /*
+    priority: 0
+    methods: [GET, POST, HEAD]
+    plugins:
+      request-id:
+        header_name: X-Request-Id
+        include_in_response: true
+      openid-connect:
+        client_id: $ENV://KEYCLOAK_CLIENT_ID
+        client_secret: $ENV://KEYCLOAK_CLIENT_SECRET
+        discovery: $ENV://KEYCLOAK_DISCOVERY
+        realm: $ENV://KEYCLOAK_REALM
+        bearer_only: true
+        use_jwks: true
+        ssl_verify: ${{KEYCLOAK_SSL_VERIFY:=true}}
+        set_access_token_header: false
+        set_id_token_header: false
+        set_userinfo_header: false
+        access_token_in_authorization_header: true
+        claim_validator:
+          audience:
+            claim: aud
+            required: true
+            match_with_client_id: true
+        upstream_headers:
+          - header: X-Consumer-Sub
+            path: [sub]
+          - header: X-Consumer-Username
+            path: [preferred_username]
+          - header: X-Consumer-Email
+            path: [email]
+          - header: X-Consumer-Groups
+            path: [groups]
+          - header: X-Consumer-Client-Id
+            path: [azp]
+      proxy-rewrite:
+        headers:
+          remove:
+            - X-ClickHouse-User
+            - X-ClickHouse-Key
+      limit-count:
+        count: ${{RATE_LIMIT_COUNT:=60}}
+        time_window: 60
+        key_type: var
+        key: http_x_consumer_sub
+        policy: local
+        rejected_code: 429
+        rejected_msg: rate limit exceeded
+        show_limit_quota_header: true
+        allow_degradation: false
+      limit-conn:
+        conn: ${{RATE_LIMIT_CONN:=8}}
+        burst: 0
+        default_conn_delay: 0.1
+        only_use_default_delay: true
+        key_type: var
+        key: http_x_consumer_sub
+        policy: local
+        rejected_code: 429
+        rejected_msg: too many concurrent queries
+        allow_degradation: false
+      uri-blocker:
+        block_rules:
+          - ^/play$
+          - ^/play/.*
+          - ^/dashboard$
+          - ^/dashboard/.*
+        rejected_code: 403
+      opentelemetry:
+        sampler:
+          name: parent_base
+          options:
+            root:
+              name: trace_id_ratio
+              options:
+                fraction: ${{OTEL_SAMPLE_RATIO:=1}}
+        additional_attributes:
+          - http_x_consumer_sub
+          - http_x_consumer_username
+          - http_x_request_id
+      kafka-logger:
+        brokers:
+          - host: $ENV://KAFKA_HOST
+            port: ${{KAFKA_PORT:=9092}}
+        kafka_topic: $ENV://KAFKA_TOPIC
+        producer_type: async
+        required_acks: 1
+        api_version: 2
+        batch_max_size: 1
+        include_req_body: false
+        include_resp_body: false
+        log_format:
+          log_schema_version: "1"
+          time: $time_iso8601
+          request_id: $http_x_request_id
+          trace_id: $opentelemetry_trace_id
+          sub: $http_x_consumer_sub
+          username: $http_x_consumer_username
+          email: $http_x_consumer_email
+          groups: $http_x_consumer_groups
+          client_id: $http_x_consumer_client_id
+          client_ip: $remote_addr
+          method: $request_method
+          database: $arg_database
+          query: $arg_query
+          status: $status
+          upstream_status: $upstream_status
+          exception_code: $upstream_http_x_clickhouse_exception_code
+          summary: $upstream_http_x_clickhouse_summary
+          request_time: $request_time
+          upstream_response_time: $upstream_response_time
+          bytes_received: $request_length
+          bytes_sent: $bytes_sent
+    upstream:
+      type: roundrobin
+      scheme: ${{CLICKHOUSE_SCHEME:=http}}
+      pass_host: node
+      retries: 0
+      timeout:
+        connect: 2
+        send: ${{UPSTREAM_SEND_TIMEOUT:=60}}
+        read: ${{UPSTREAM_READ_TIMEOUT:=300}}
+      nodes:
+        "${{CLICKHOUSE_UPSTREAM:=clickhouse:8123}}": 1
+      checks:
+        active:
+          type: http
+          http_path: /ping
+          timeout: 2
+          healthy:
+            interval: 5
+            http_statuses: [200]
+            successes: 1
+          unhealthy:
+            interval: 5
+            http_statuses: [502, 503, 504]
+            http_failures: 3
+            tcp_failures: 2
+            timeouts: 3
+
+global_rules:
+  - id: observability
+    plugins:
+      prometheus:
+        prefer_name: true
+
+plugin_metadata:
+  - id: opentelemetry
+    trace_id_source: x-request-id
+    set_ngx_var: true
+    resource:
+      service.name: apisix-clickhouse-gateway
+    collector:
+      address: ${{SIGNOZ_OTLP_ENDPOINT:=127.0.0.1:4318}}
+      request_timeout: 3
+    batch_span_processor:
+      drop_on_queue_full: false
+      max_queue_size: 2048
+      batch_timeout: 5
+      inactive_timeout: 2
+      max_export_batch_size: 256
+#END

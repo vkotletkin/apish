@@ -1,12 +1,12 @@
 # APISIX перед ClickHouse
 
-Один процесс APISIX 3.21 (прокси и Admin API) и локальный etcd на той же ноде. UI: [http://localhost:9180/ui/](http://localhost:9180/ui/), ключ `ADMIN_KEY` (локально по умолчанию `local-admin-key`).
+Один процесс APISIX 3.21 в режиме standalone: маршруты в [conf/apisix.yaml](conf/apisix.yaml), без etcd и без Admin UI. Правки в YAML подхватываются сами (раз в секунду).
 
-Шлюз проверяет Keycloak JWT по JWKS и передаёт тот же `Authorization: Bearer` в HTTP-интерфейс ClickHouse. Нативный порт 9000 не проксируется. Права на SQL задаёт ClickHouse по claim `groups`. Шлюз ограничивает только частоту: у каждого `sub` свой счётчик, потолок берётся из первой подходящей группы в `RATE_LIMIT_RULES`.
+Шлюз проверяет Keycloak JWT по JWKS и передаёт тот же `Authorization: Bearer` в HTTP-интерфейс ClickHouse. Нативный порт 9000 не проксируется. Права на SQL задаёт ClickHouse по claim `groups`. Шлюз ограничивает частоту и число одновременных запросов на каждый `sub` (`RATE_LIMIT_COUNT`, `RATE_LIMIT_CONN`).
 
 ## Запуск на ноде
 
-Образы, которые нужно привезти заранее (`docker load`): `apache/apisix:3.21.0-debian` и `quay.io/coreos/etcd:v3.5.17`. Плагины уже внутри образа APISIX, при старте ничего не скачивается.
+Образы, которые нужно привезти заранее (`docker load`): `apache/apisix:3.21.0-debian`. Плагины уже внутри образа APISIX, при старте ничего не скачивается.
 
 ```sh
 cp .env.example .env
@@ -14,15 +14,11 @@ cp .env.example .env
 docker compose up -d
 ```
 
-Пока маршрута `clickhouse-query` нет, сервис `bootstrap` один раз записывает его в etcd. Повторный старт правки из UI не затирает. Сброс к файлам из репозитория:
-
-```sh
-BOOTSTRAP_FORCE=1 docker compose run --rm bootstrap
-```
-
-После смены `CLICKHOUSE_UPSTREAM`, порта Kafka, `SIGNOZ_OTLP_ENDPOINT` или `KEYCLOAK_SSL_VERIFY` нужен тот же сброс: эти поля записываются в etcd числом или адресом. Строки Keycloak, хост Kafka и лимиты читаются из окружения процесса (`$ENV://` и `os.getenv`), для них достаточно перезапуска APISIX.
+После смены переменных из `${{...}}` в `apisix.yaml` (upstream, таймауты, `KEYCLOAK_SSL_VERIFY`, лимиты, коллектор) нужен перезапуск APISIX. Строки Keycloak и Kafka через `$ENV://` читаются из окружения процесса.
 
 Keycloak: у клиента Audience mapper, чтобы `aud` access token содержал `client_id`. Группы кладутся в claim `groups` (client scope Group Membership, `full.path=false`). Тот же claim ClickHouse читает как `groups_claim`, `expected_audience` равен `KEYCLOAK_CLIENT_ID`.
+
+Kafka SASL или TLS: допиши блок в `kafka-logger` внутри `conf/apisix.yaml` (см. [доку плагина](https://apisix.apache.org/docs/apisix/plugins/kafka-logger/)). Ключ приёма SigNoz: поле `collector.request_headers` в `plugin_metadata` для `opentelemetry`.
 
 ## Локальный стенд
 
@@ -33,21 +29,20 @@ docker compose -f docker-compose.yml -f docker-compose.local.yml up -d
 ```
 
 - шлюз: [http://localhost:9080](http://localhost:9080)
-- UI: [http://localhost:9180/ui/](http://localhost:9180/ui/)
 - Keycloak: [http://localhost:8088](http://localhost:8088) (admin / admin)
-- пользователи запросов: `anna` / `anna` (группа `clickhouse-admin`, 600/мин) и `boris` / `boris` (`clickhouse-analyst`, 120/мин)
+- пользователи запросов: `anna` / `anna` (группа `clickhouse-admin`) и `boris` / `boris` (`clickhouse-analyst`)
 - SigNoz: [http://localhost:8080](http://localhost:8080)
 
 Токен для проверки нужно брать внутри docker-сети, с Host `keycloak:8080`, иначе `iss` не совпадёт с discovery. Это делает `scripts/smoke.sh`.
 
-SigNoz при первом старте качает маленький бинарник histogram-quantile с GitHub. На машине без интернета этот локальный стенд не поднимается. Сам шлюз на такой машине работает, если образы APISIX и etcd уже загружены.
+SigNoz при первом старте качает маленький бинарник histogram-quantile с GitHub. На машине без интернета этот локальный стенд не поднимается. Сам шлюз на такой машине работает, если образ APISIX уже загружен.
 
 ## Наблюдаемость
 
 Трейсы APISIX сам отправляет на `SIGNOZ_OTLP_ENDPOINT` (OTLP/HTTP, к адресу дописывается `/v1/traces`). Метрики коллектор забирает сам с `:9091/apisix/prometheus/metrics`. Фрагмент job: [observability/signoz-scrape.yaml](observability/signoz-scrape.yaml). В локальном коллекторе job уже добавлен.
 
-В Kafka одна JSON-запись на запрос, без тела ответа. Текст запроса в поле `query`, кто спросил — `sub`, `username`, `groups`. Ключ партиции плагин задать из `sub` не умеет, группировка отчёта идёт по полю в JSON. `trace_id` в той же записи совпадает с трейсом в SigNoz.
+В Kafka одна JSON-запись на запрос, без тела ответа. Кто спросил — `sub`, `username`, `groups` (как отдал openid-connect: массив групп в base64). Текст SQL в поле `query` только если он был в query string (`?query=`). `trace_id` в той же записи совпадает с трейсом в SigNoz.
 
 ## Офлайн
 
-На ноде без интернета в рантайме шлюз ходит только в etcd, Keycloak (JWKS), ClickHouse, Kafka и коллектор SigNoz. Все эти адреса внутренние.
+На ноде без интернета в рантайме шлюз ходит только в Keycloak (JWKS), ClickHouse, Kafka и коллектор SigNoz. Все эти адреса внутренние.

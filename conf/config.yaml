@@ -1,5 +1,4 @@
-# APISIX 3.21. Plugin list matches conf/config.yaml.example from that release,
-# with opentelemetry enabled. Omitting this list would leave the plugin unloaded.
+# APISIX 3.21 standalone. Routes live in conf/apisix.yaml.
 apisix:
   node_listen:
     - 9080
@@ -18,133 +17,21 @@ nginx_config:
     - KAFKA_TOPIC
     - KAFKA_SASL_USERNAME
     - KAFKA_SASL_PASSWORD
-    - RATE_LIMIT_RULES
-    - RATE_LIMIT_DEFAULT
-    - RATE_LIMIT_CONN
-  http_server_configuration_snippet: |
-    set $consumer_sub '';
-    set $consumer_username '';
-    set $consumer_email '';
-    set $consumer_groups '';
-    set $consumer_client_id '';
-    set $ch_database '';
-    set $ch_query '';
-    set $ch_query_id '';
-    set $rate_limit_count '';
-    set $rate_limit_conn '';
   http:
     enable_access_log: false
     client_max_body_size: ${{CLIENT_MAX_BODY_SIZE:=64m}}
 
 plugins:
-  - real-ip
-  - ai
-  - client-control
-  - proxy-buffering
-  - proxy-control
   - request-id
-  - zipkin
   - opentelemetry
-  - ext-plugin-pre-req
-  - fault-injection
   - mocking
-  - serverless-pre-function
-  - cors
-  - ip-restriction
-  - ua-restriction
-  - referer-restriction
-  - csrf
-  - uri-blocker
-  - request-validation
-  - chaitin-waf
-  - multi-auth
   - openid-connect
-  - saml-auth
-  - cas-auth
-  - authz-casbin
-  - authz-casdoor
-  - wolf-rbac
-  - ldap-auth-advanced
-  - ldap-auth
-  - hmac-auth
-  - basic-auth
-  - jwt-auth
-  - jwe-decrypt
-  - key-auth
-  - dingtalk-auth
-  - feishu-auth
-  - acl
-  - consumer-restriction
-  - attach-consumer-label
-  - forward-auth
-  - opa
-  - authz-keycloak
-  - data-mask
-  - proxy-cache
-  - body-transformer
-  - ai-request-rewrite
-  - ai-prompt-guard
-  - ai-prompt-template
-  - ai-prompt-decorator
-  - ai-rag
-  - ai-aws-content-moderation
-  - ai-proxy-multi
-  - ai-proxy
-  - ai-cache
-  - ai-rate-limiting
-  - ai-aliyun-content-moderation
-  - ai-lakera-guard
-  - proxy-mirror
-  - graphql-proxy-cache
+  - uri-blocker
   - proxy-rewrite
-  - workflow
-  - api-breaker
-  - graphql-limit-count
   - limit-conn
   - limit-count
-  - limit-req
-  - gzip
-  - traffic-label
-  - traffic-split
-  - redirect
-  - response-rewrite
-  - openapi-to-mcp
-  - oas-validator
-  - degraphql
-  - kafka-proxy
-  - grpc-transcode
-  - grpc-web
-  - http-dubbo
-  - public-api
   - prometheus
-  - datadog
-  - lago
-  - loki-logger
-  - elasticsearch-logger
-  - echo
-  - loggly
-  - http-logger
-  - splunk-hec-logging
-  - skywalking-logger
-  - google-cloud-logging
-  - sls-logger
-  - tcp-logger
   - kafka-logger
-  - rocketmq-logger
-  - syslog
-  - udp-logger
-  - file-logger
-  - clickhouse-logger
-  - tencent-cloud-cls
-  - inspect
-  - example-plugin
-  - aws-lambda
-  - azure-functions
-  - openwhisk
-  - openfunction
-  - serverless-post-function
-  - ext-plugin-post-req
-  - ext-plugin-post-resp
 
 plugin_attr:
   prometheus:
@@ -156,24 +43,6 @@ plugin_attr:
       port: 9091
 
 deployment:
-  role: traditional
-  role_traditional:
-    config_provider: etcd
-  admin:
-    admin_key_required: true
-    enable_admin_ui: true
-    admin_key:
-      - name: admin
-        role: admin
-        key: "${{ADMIN_KEY}}"
-    allow_admin:
-      - 0.0.0.0/0
-    admin_listen:
-      ip: 0.0.0.0
-      port: 9180
-    admin_api_version: v3
-  etcd:
-    host:
-      - "http://${{ETCD_HOST:=etcd}}:2379"
-    prefix: /apisix
-    timeout: 30
+  role: data_plane
+  role_data_plane:
+    config_provider: yaml

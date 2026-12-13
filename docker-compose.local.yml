@@ -17,21 +17,7 @@ services:
       KAFKA_PORT: "9092"
       KAFKA_SASL_USERNAME: ""
       KAFKA_SASL_PASSWORD: ""
-      KAFKA_TLS: "false"
       SIGNOZ_OTLP_ENDPOINT: otel-collector:4318
-      SIGNOZ_INGESTION_KEY: ""
-
-  bootstrap:
-    environment:
-      CLICKHOUSE_UPSTREAM: clickhouse-mock:8080
-      CLICKHOUSE_SCHEME: http
-      KEYCLOAK_SSL_VERIFY: "false"
-      KAFKA_PORT: "9092"
-      KAFKA_SASL_USERNAME: ""
-      KAFKA_SASL_PASSWORD: ""
-      KAFKA_TLS: "false"
-      SIGNOZ_OTLP_ENDPOINT: otel-collector:4318
-      SIGNOZ_INGESTION_KEY: ""
 
   clickhouse-mock:
     image: nginx:1.27-alpine

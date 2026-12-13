@@ -14,7 +14,7 @@ for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27
 done
 if [ "$ready" != "1" ]; then
     echo "gateway /health did not become ready" >&2
-    $compose logs apisix bootstrap --tail 80 >&2 || true
+    $compose logs apisix --tail 80 >&2 || true
     exit 1
 fi
 
@@ -55,7 +55,7 @@ query_status=$(curl -s -o /tmp/apisix-query.txt -w "%{http_code}" \
     -H "Authorization: Bearer $access_token" \
     -H "Content-Type: text/plain" \
     -d "SELECT 1" \
-    http://127.0.0.1:9080/)
+    "http://127.0.0.1:9080/?query=SELECT%201")
 echo "analyst query: $query_status"
 cat /tmp/apisix-query.txt
 echo
@@ -65,12 +65,6 @@ fi
 
 curl -fsS http://127.0.0.1:9091/apisix/prometheus/metrics | head -n 5
 echo
-ui=$(curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:9180/ui/)
-echo "ui: $ui"
-if [ "$ui" != "200" ] && [ "$ui" != "301" ] && [ "$ui" != "302" ]; then
-    echo "admin UI did not respond" >&2
-    exit 1
-fi
 
 echo "wait for kafka log"
 logged=0
@@ -94,7 +88,9 @@ if [ "$logged" != "1" ]; then
     exit 1
 fi
 python3 - <<'PY'
+import base64
 import json
+
 rows = []
 for line in open("/tmp/apisix-kafka.txt"):
     line = line.strip()
@@ -105,7 +101,12 @@ row = next(item for item in rows if "SELECT 1" in item.get("query", ""))
 assert row["log_schema_version"] == "1"
 assert "response" not in row or "body" not in row.get("response", {})
 assert row["username"] == "boris"
-assert "clickhouse-analyst" in row["groups"]
+groups = row["groups"]
+try:
+    decoded = base64.b64decode(groups).decode()
+except Exception:
+    decoded = groups
+assert "clickhouse-analyst" in decoded
 print("kafka:", {k: row[k] for k in ("username", "groups", "query", "status", "trace_id")})
 PY
 

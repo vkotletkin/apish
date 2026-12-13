@@ -1,9 +1,6 @@
 name: apisix-clickhouse
 
 x-gateway-env: &gateway-env
-  ADMIN_KEY: ${ADMIN_KEY:-local-admin-key}
-  ADMIN_URL: http://apisix:9180
-  ETCD_HOST: etcd
   CLIENT_MAX_BODY_SIZE: ${CLIENT_MAX_BODY_SIZE:-64m}
   CLICKHOUSE_UPSTREAM: ${CLICKHOUSE_UPSTREAM:-clickhouse:8123}
   CLICKHOUSE_SCHEME: ${CLICKHOUSE_SCHEME:-http}
@@ -14,76 +11,28 @@ x-gateway-env: &gateway-env
   KEYCLOAK_CLIENT_SECRET: ${KEYCLOAK_CLIENT_SECRET:-clickhouse-secret}
   KEYCLOAK_REALM: ${KEYCLOAK_REALM:-clickhouse}
   KEYCLOAK_SSL_VERIFY: ${KEYCLOAK_SSL_VERIFY:-false}
-  RATE_LIMIT_RULES: ${RATE_LIMIT_RULES:-clickhouse-admin:600,clickhouse-analyst:120}
-  RATE_LIMIT_DEFAULT: ${RATE_LIMIT_DEFAULT:-60}
+  RATE_LIMIT_COUNT: ${RATE_LIMIT_COUNT:-60}
   RATE_LIMIT_CONN: ${RATE_LIMIT_CONN:-8}
   KAFKA_HOST: ${KAFKA_HOST:-kafka}
   KAFKA_PORT: ${KAFKA_PORT:-9092}
   KAFKA_TOPIC: ${KAFKA_TOPIC:-clickhouse-gateway-access}
-  KAFKA_SASL_MECHANISM: ${KAFKA_SASL_MECHANISM:-PLAIN}
   KAFKA_SASL_USERNAME: ${KAFKA_SASL_USERNAME:-}
   KAFKA_SASL_PASSWORD: ${KAFKA_SASL_PASSWORD:-}
-  KAFKA_TLS: ${KAFKA_TLS:-false}
-  KAFKA_TLS_VERIFY: ${KAFKA_TLS_VERIFY:-true}
   SIGNOZ_OTLP_ENDPOINT: ${SIGNOZ_OTLP_ENDPOINT:-otel-collector:4318}
-  SIGNOZ_INGESTION_KEY: ${SIGNOZ_INGESTION_KEY:-}
   OTEL_SAMPLE_RATIO: ${OTEL_SAMPLE_RATIO:-1}
 
 services:
-  etcd:
-    image: quay.io/coreos/etcd:v3.5.17
-    command:
-      - etcd
-      - --name=etcd
-      - --data-dir=/etcd-data
-      - --listen-client-urls=http://0.0.0.0:2379
-      - --advertise-client-urls=http://etcd:2379
-      - --listen-peer-urls=http://0.0.0.0:2380
-      - --initial-advertise-peer-urls=http://etcd:2380
-      - --initial-cluster=etcd=http://etcd:2380
-      - --initial-cluster-token=apisix-clickhouse
-      - --initial-cluster-state=new
-    volumes:
-      - etcd-data:/etcd-data
-    healthcheck:
-      test: ["CMD", "etcdctl", "endpoint", "health", "--endpoints=http://127.0.0.1:2379"]
-      interval: 5s
-      timeout: 5s
-      retries: 20
-      start_period: 5s
-
   apisix:
     image: apache/apisix:3.21.0-debian
-    depends_on:
-      etcd:
-        condition: service_healthy
     environment:
       <<: *gateway-env
     ports:
       - "9080:9080"
-      - "9180:9180"
       - "9091:9091"
     volumes:
       - ./conf/config.yaml:/usr/local/apisix/conf/config.yaml:ro
+      - ./conf/apisix.yaml:/usr/local/apisix/conf/apisix.yaml:ro
     logging:
       options:
         max-size: "10m"
         max-file: "3"
-
-  bootstrap:
-    image: apache/apisix:3.21.0-debian
-    depends_on:
-      apisix:
-        condition: service_started
-    environment:
-      <<: *gateway-env
-      BOOTSTRAP_FORCE: ${BOOTSTRAP_FORCE:-0}
-    entrypoint: ["/bin/sh", "/opt/gateway/bootstrap.sh"]
-    volumes:
-      - ./scripts/bootstrap.sh:/opt/gateway/bootstrap.sh:ro
-      - ./scripts/bootstrap.lua:/opt/gateway/bootstrap.lua:ro
-      - ./conf/request_phase.lua:/opt/gateway/request_phase.lua:ro
-    restart: "no"
-
-volumes:
-  etcd-data:
