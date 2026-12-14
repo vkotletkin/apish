@@ -14,13 +14,13 @@
 2. Всё остальное. Сначала `key-auth` проверяет заголовок `X-App-Key`. Ключа нет или такого Consumer нет — `401`, до Keycloak запрос не доходит.
 3. Затем `openid-connect` проверяет JWT по JWKS. Токена нет или он не сходится — `401`.
 4. Тот же `Authorization: Bearer` уходит в HTTP-интерфейс ClickHouse. Заголовки `X-ClickHouse-User` и `X-ClickHouse-Key` с клиента снимаются, чтобы клиент не подменил пользователя CH. `hide_credentials: true` снимает и `X-App-Key`.
-5. На маршруте `/*` после успешной проверки считаются `limit-count` и `limit-conn`. На `/ping` лимита нет, чтобы проверка не съедала квоту.
+5. На маршруте `/*` после успешной проверки считаются `limit-count` и `limit-conn`.
 
-Оба плагина аутентификации работают в фазе rewrite. У `openid-connect` priority `2599`, у `key-auth` по умолчанию `2500`. Большее число выполняется раньше, поэтому без поправки Keycloak спросился бы до ключа. На маршрутах у `key-auth` стоит `_meta.priority: 2600` — сразу перед JWT и после `uri-blocker` (`2900`), который по-прежнему закрывает `/play` и `/dashboard`.
+Оба плагина аутентификации работают в фазе rewrite. У `openid-connect` priority `2599`, у `key-auth` по умолчанию `2500`. Большее число выполняется раньше, поэтому без поправки Keycloak спросился бы до ключа. На маршруте запросов у `key-auth` стоит `_meta.priority: 2600` — сразу перед JWT и после `uri-blocker` (`2900`), который по-прежнему закрывает `/play` и `/dashboard`.
 
 Документация: [Plugin](https://apisix.apache.org/docs/apisix/terminology/plugin/), [key-auth](https://apisix.apache.org/docs/apisix/plugins/key-auth/), [openid-connect](https://apisix.apache.org/docs/apisix/plugins/openid-connect/).
 
-`/ping` через шлюз требует ту же пару. Активная проверка самого шлюза ходит на `GET /ping` ноды ClickHouse напрямую из блока `checks`, не через этот маршрут.
+Активная проверка самого шлюза ходит на `GET /ping` ноды ClickHouse напрямую из блока `checks`, не через клиентский маршрут.
 
 ## Consumer и группа
 
@@ -142,7 +142,7 @@ key: "$consumer_name $http_x_consumer_sub"
 
 ## ClickHouse: балансировка и проверка
 
-Именованный upstream `clickhouse`. На него ссылаются маршрут запросов и `/ping`, поэтому проверка одна, а не копия на каждом маршруте.
+Именованный upstream `clickhouse`. На него ссылается маршрут запросов, поэтому проверка одна и не скопирована в маршрут.
 
 Документация upstream: [Upstream](https://apisix.apache.org/docs/apisix/terminology/upstream/). Проверка: [Health Check](https://apisix.apache.org/docs/apisix/tutorials/health-check/).
 
@@ -440,7 +440,7 @@ Metadata плагина: `disabled_labels` — какие label можно уб�
 
 ## Kafka
 
-[kafka-logger](https://apisix.apache.org/docs/apisix/plugins/kafka-logger/). Priority `403`. Один блок в `plugin_config` маршрута запросов. `/health` и `/ping` туда не пишут.
+[kafka-logger](https://apisix.apache.org/docs/apisix/plugins/kafka-logger/). Priority `403`. Один блок в `plugin_config` маршрута запросов. `/health` туда не пишет.
 
 `include_resp_body: false`. Тело ответа в топик не попадает. `include_req_body` тоже `false`: SQL из query string уже есть в поле `query`. Строка `include_req_body: true` рядом закомментирована. Пока она выключена, большое тело POST в Kafka не едет. Секрет `X-App-Key` в `log_format` не подставлен.
 

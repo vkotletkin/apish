@@ -59,8 +59,8 @@ consumers:
 #         rejected_msg: rate limit exceeded
 #         allow_degradation: false
 
-# Один upstream на запросы и на /ping, чтобы активная и пассивная проверки
-# были общими, а не копией на каждом маршруте.
+# Один upstream на запросы, чтобы активная и пассивная проверки
+# не копировались в маршрут.
 # https://apisix.apache.org/docs/apisix/terminology/upstream/
 # https://apisix.apache.org/docs/apisix/tutorials/health-check/
 upstreams:
@@ -115,8 +115,7 @@ upstreams:
           tcp_failures: 2
           timeouts: 3
 
-# Общие для маршрута запросов журналы и трейсы. /ping сюда не входит,
-# чтобы проверка не писала запись в Kafka и не ела квоту.
+# Журналы и трейсы маршрута запросов. /health сюда не входит.
 plugin_configs:
   - id: clickhouse-query-log
     plugins:
@@ -230,56 +229,6 @@ routes:
       type: roundrobin
       nodes:
         "127.0.0.1:9": 1
-
-  # Тот же ключ и тот же JWT, что у запросов, но без лимита и без Kafka.
-  # Активная проверка шлюза ходит в CH напрямую (upstream.checks), не через этот URI.
-  - id: clickhouse-ping
-    name: clickhouse-ping
-    uri: /ping
-    priority: 10
-    methods: [GET, HEAD]
-    plugins:
-      # priority 2600 > 2599 у openid-connect. Оба плагина в фазе rewrite,
-      # большее число выполняется раньше, поэтому чужой ключ не доходит до Keycloak.
-      # https://apisix.apache.org/docs/apisix/plugins/key-auth/
-      # https://apisix.apache.org/docs/apisix/terminology/plugin/
-      key-auth:
-        _meta:
-          priority: 2600
-        header: X-App-Key
-        # Иначе секрет принимался бы ещё и как ?apikey= (значение по умолчанию).
-        query: x-app-key-not-in-query
-        hide_credentials: true
-      # https://apisix.apache.org/docs/apisix/plugins/openid-connect/
-      openid-connect:
-        client_id: ${{KEYCLOAK_CLIENT_ID}}
-        client_secret: "${{KEYCLOAK_CLIENT_SECRET}}"
-        discovery: "${{KEYCLOAK_DISCOVERY}}"
-        realm: ${{KEYCLOAK_REALM}}
-        bearer_only: true
-        use_jwks: true
-        ssl_verify: ${{KEYCLOAK_SSL_VERIFY:=true}}
-        set_access_token_header: false
-        set_id_token_header: false
-        set_userinfo_header: false
-        access_token_in_authorization_header: true
-        claim_validator:
-          audience:
-            claim: aud
-            required: true
-            match_with_client_id: true
-        upstream_headers:
-          - header: X-Consumer-Sub
-            path: [sub]
-          - header: X-Consumer-Username
-            path: [preferred_username]
-          - header: X-Consumer-Email
-            path: [email]
-          - header: X-Consumer-Groups
-            path: [groups]
-          - header: X-Consumer-Client-Id
-            path: [azp]
-    upstream_id: clickhouse
 
   - id: clickhouse-query
     name: clickhouse-query
