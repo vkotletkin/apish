@@ -12,35 +12,6 @@ consumers:
       key-auth:
         # Секрет заголовка X-App-Key. На маршруте задаётся только имя заголовка.
         key: ${{APP_DEFAULT_KEY:=change-me}}
-      # Другое ЧИСЛО квоты только для этого приложения. Пока выключено.
-      # key_type var и ключ http_x_consumer_sub: пользователи внутри приложения
-      # не делят один счётчик, а сам счётчик принадлежит этому Consumer.
-      # Внимание: тот же плагин на Consumer ЗАМЕНЯЕТ плагин маршрута для этого
-      # приложения, второго счётчика не будет.
-      # https://apisix.apache.org/docs/apisix/terminology/plugin/
-      # https://apisix.apache.org/docs/apisix/plugins/limit-count/
-      # https://apisix.apache.org/docs/apisix/plugins/limit-conn/
-      # limit-count:
-      #   count: 60
-      #   time_window: 60
-      #   key_type: var
-      #   key: http_x_consumer_sub
-      #   policy: local
-      #   rejected_code: 429
-      #   rejected_msg: rate limit exceeded
-      #   show_limit_quota_header: true
-      #   allow_degradation: false
-      # limit-conn:
-      #   conn: 8
-      #   burst: 0
-      #   default_conn_delay: 0.1
-      #   only_use_default_delay: true
-      #   key_type: var
-      #   key: http_x_consumer_sub
-      #   policy: local
-      #   rejected_code: 429
-      #   rejected_msg: too many concurrent queries
-      #   allow_degradation: false
 
   # Второе приложение. Раскомментировать и задать свой APP_EXAMPLE_KEY.
   # Маршрут не менять: ключ ищется среди всех Consumers.
@@ -48,23 +19,6 @@ consumers:
   #   plugins:
   #     key-auth:
   #       key: ${{APP_EXAMPLE_KEY:=example-key}}
-
-# Группа не используется. Лимит на группе — один общий счётчик на всех в группе,
-# и тот же плагин тоже заменил бы квоту маршрута.
-# Как включить: FULL.md, раздел «Consumer и группа».
-# https://apisix.apache.org/docs/apisix/terminology/consumer-group/
-# consumer_groups:
-#   - id: shared-quota
-#     plugins:
-#       limit-count:
-#         count: 60
-#         time_window: 60
-#         key_type: var
-#         key: http_x_consumer_sub
-#         policy: local
-#         rejected_code: 429
-#         rejected_msg: rate limit exceeded
-#         allow_degradation: false
 
 # Один upstream на запросы, чтобы активная и пассивная проверки
 # не копировались в маршрут.
