@@ -20,6 +20,10 @@ fi
 
 health=$(curl -fsS http://127.0.0.1:9080/health)
 echo "health: $health"
+if [ "$health" != "ok" ]; then
+    echo "expected health body ok" >&2
+    exit 1
+fi
 
 app_key=local-app-key
 
@@ -28,6 +32,32 @@ echo "no token: $unauth"
 if [ "$unauth" != "401" ]; then
     echo "expected 401 without a token" >&2
     cat /tmp/apisix-unauth.txt >&2
+    exit 1
+fi
+
+bad_key=$(curl -s -o /tmp/apisix-bad-key.txt -w "%{http_code}" \
+    -H "X-App-Key: not-a-real-key" \
+    http://127.0.0.1:9080/)
+echo "unknown app key: $bad_key"
+if [ "$bad_key" != "401" ]; then
+    echo "expected 401 with an unknown app key" >&2
+    cat /tmp/apisix-bad-key.txt >&2
+    exit 1
+fi
+
+play=$(curl -s -o /tmp/apisix-play.txt -w "%{http_code}" http://127.0.0.1:9080/play)
+echo "play: $play"
+if [ "$play" != "403" ]; then
+    echo "expected 403 for /play" >&2
+    cat /tmp/apisix-play.txt >&2
+    exit 1
+fi
+
+dashboard=$(curl -s -o /tmp/apisix-dashboard.txt -w "%{http_code}" http://127.0.0.1:9080/dashboard)
+echo "dashboard: $dashboard"
+if [ "$dashboard" != "403" ]; then
+    echo "expected 403 for /dashboard" >&2
+    cat /tmp/apisix-dashboard.txt >&2
     exit 1
 fi
 
@@ -85,10 +115,21 @@ echo "analyst query: $query_status"
 cat /tmp/apisix-query.txt
 echo
 if [ "$query_status" != "200" ]; then
+    echo "expected 200 for app key and JWT" >&2
     exit 1
 fi
 
-curl -fsS http://127.0.0.1:9091/apisix/prometheus/metrics | head -n 5
+metrics_code=$(curl -s -o /tmp/apisix-metrics.txt -w "%{http_code}" http://127.0.0.1:9091/apisix/prometheus/metrics)
+echo "metrics: $metrics_code"
+if [ "$metrics_code" != "200" ]; then
+    echo "expected 200 from prometheus metrics" >&2
+    exit 1
+fi
+if ! grep -q 'apisix_' /tmp/apisix-metrics.txt; then
+    echo "metrics response has no apisix_ series" >&2
+    exit 1
+fi
+head -n 5 /tmp/apisix-metrics.txt
 echo
 
 echo "wait for kafka log"
@@ -97,7 +138,8 @@ for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do
     $compose exec -T kafka /opt/kafka/bin/kafka-console-consumer.sh \
         --bootstrap-server kafka:9092 \
         --topic clickhouse-gateway-access \
-        --from-beginning \
+        --partition 0 \
+        --offset earliest \
         --timeout-ms 8000 \
         --max-messages 20 > /tmp/apisix-kafka.txt 2>/dev/null || true
     if grep -q 'SELECT 1' /tmp/apisix-kafka.txt; then
@@ -119,23 +161,39 @@ import json
 rows = []
 for line in open("/tmp/apisix-kafka.txt"):
     line = line.strip()
-    if not line.startswith("{"):
+    if not line or line[0] not in "{[":
         continue
-    rows.append(json.loads(line))
-row = next(item for item in rows if "SELECT 1" in item.get("query", ""))
-assert row["log_schema_version"] == "1"
-assert "resp_body" not in row
-assert "response" not in row
-assert row["username"] == "boris"
-assert row["consumer"] == "app-default"
+    parsed = json.loads(line)
+    if isinstance(parsed, list):
+        rows.extend(item for item in parsed if isinstance(item, dict))
+    elif isinstance(parsed, dict):
+        rows.append(parsed)
+matched = [item for item in rows if "SELECT 1" in item.get("query", "")]
+if not matched:
+    raise SystemExit("kafka json has no query containing SELECT 1")
+row = matched[-1]
+
+def need(cond, message):
+    if not cond:
+        raise SystemExit(message)
+
+need(row.get("log_schema_version") == "1", "log_schema_version is not 1")
+need("resp_body" not in row, "kafka record contains resp_body")
+need("response" not in row, "kafka record contains response")
+need(row.get("username") == "boris", "kafka username is %r" % row.get("username"))
+need(row.get("consumer") == "app-default", "kafka consumer is %r" % row.get("consumer"))
+need(str(row.get("status")) == "200", "kafka status is %r" % row.get("status"))
+need(bool(row.get("trace_id")), "kafka trace_id is empty")
 blob = json.dumps(row)
-assert "local-app-key" not in blob
-groups = row["groups"]
+need("local-app-key" not in blob, "kafka record contains the app key")
+groups = row.get("groups")
+if not isinstance(groups, str) or not groups:
+    raise SystemExit("kafka groups is empty")
 try:
     decoded = base64.b64decode(groups).decode()
 except Exception:
     decoded = groups
-assert "clickhouse-analyst" in decoded
+need("clickhouse-analyst" in decoded, "kafka groups %r has no clickhouse-analyst" % groups)
 print("kafka:", {k: row[k] for k in ("username", "groups", "query", "status", "trace_id")})
 PY
 

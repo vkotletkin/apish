@@ -42,7 +42,9 @@ services:
       - ./keycloak/clickhouse-realm.json:/opt/keycloak/data/import/clickhouse-realm.json:ro
 
   kafka:
-    image: apache/kafka:4.3.0
+    # 3.9 still accepts Produce API v2. APISIX 3.21 kafka-logger can only send 0, 1 or 2.
+    # Kafka 4 accepts only Produce v13, so the logger gets "closed" and writes nothing.
+    image: apache/kafka:3.9.1
     ports:
       # Только стенд. В проде 9092 наружу не публиковать.
       - "9092:9092"
