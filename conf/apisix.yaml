@@ -42,6 +42,13 @@ consumers:
       #   rejected_msg: too many concurrent queries
       #   allow_degradation: false
 
+  # Второе приложение. Раскомментировать и задать свой APP_EXAMPLE_KEY.
+  # Маршрут не менять: ключ ищется среди всех Consumers.
+  # - username: app-example
+  #   plugins:
+  #     key-auth:
+  #       key: ${{APP_EXAMPLE_KEY:=example-key}}
+
 # Группа не используется. Лимит на группе — один общий счётчик на всех в группе,
 # и тот же плагин тоже заменил бы квоту маршрута.
 # Как включить: FULL.md, раздел «Consumer и группа».
