@@ -19,18 +19,6 @@ apisix:
 nginx_config:
   error_log: /dev/stderr
   error_log_level: warn
-  # Список нужен только для $ENV:// внутри плагинов (значение читается на запросе).
-  # ${{VAR}} в apisix.yaml подставляется из окружения процесса при загрузке файла
-  # и в этот список не входит.
-  envs:
-    - KEYCLOAK_DISCOVERY
-    - KEYCLOAK_CLIENT_ID
-    - KEYCLOAK_CLIENT_SECRET
-    - KEYCLOAK_REALM
-    - KAFKA_HOST
-    - KAFKA_TOPIC
-    - KAFKA_SASL_USERNAME
-    - KAFKA_SASL_PASSWORD
   http:
     enable_access_log: false
     client_max_body_size: ${{CLIENT_MAX_BODY_SIZE:=64m}}

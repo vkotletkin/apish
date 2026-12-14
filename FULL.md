@@ -218,9 +218,9 @@ key: "$consumer_name $http_x_consumer_sub"
 
 | Поле | По умолчанию | У нас |
 | --- | --- | --- |
-| `client_id` | нет | `$ENV://KEYCLOAK_CLIENT_ID` |
-| `client_secret` | нет | `$ENV://KEYCLOAK_CLIENT_SECRET` |
-| `discovery` | нет | `$ENV://KEYCLOAK_DISCOVERY` |
+| `client_id` | нет | `${{KEYCLOAK_CLIENT_ID}}` |
+| `client_secret` | нет | `${{KEYCLOAK_CLIENT_SECRET}}` |
+| `discovery` | нет | `${{KEYCLOAK_DISCOVERY}}` |
 | `scope` | `openid` | не задан |
 | `ssl_verify` | `true` | `${{KEYCLOAK_SSL_VERIFY:=true}}` |
 | `timeout` | `3` секунды | не задан |
@@ -228,7 +228,7 @@ key: "$consumer_name $http_x_consumer_sub"
 | `use_jwks` | `false` | `true`: подпись по JWKS из discovery, без introspection |
 | `public_key` | нет | не задан |
 | `token_signing_alg_values_expected` | нет | не задан |
-| `realm` | `apisix` | `$ENV://KEYCLOAK_REALM`. Это строка `WWW-Authenticate`, не имя realm в URL. Имя realm уже внутри discovery |
+| `realm` | `apisix` | `${{KEYCLOAK_REALM}}`. Это строка `WWW-Authenticate`, не имя realm в URL. Имя realm уже внутри discovery |
 | `claim_validator.audience.claim` | `aud` | `aud` |
 | `claim_validator.audience.required` | `false` | `true` |
 | `claim_validator.audience.match_with_client_id` | `false` | `true`: `aud` должен содержать `client_id` |
@@ -451,11 +451,11 @@ Metadata плагина: `disabled_labels` — какие label можно уб�
 | Поле | По умолчанию | У нас |
 | --- | --- | --- |
 | `brokers` | обязателен вместе с топиком (либо устаревший `broker_list`) | один брокер из `KAFKA_HOST` и `KAFKA_PORT` |
-| `brokers[].host`, `port` | обязательны | env |
+| `brokers[].host`, `port` | обязательны | `${{KAFKA_HOST}}`, `${{KAFKA_PORT:=9092}}` |
 | `brokers[].sasl_config.mechanism` | `PLAIN` | закомментирован. Ещё `SCRAM-SHA-256`, `SCRAM-SHA-512` |
-| `brokers[].sasl_config.user`, `password` | обязательны, если блок есть | env, блок выключен: локальный Kafka без SASL |
+| `brokers[].sasl_config.user`, `password` | обязательны, если блок есть | `${{KAFKA_SASL_USERNAME}}`, `${{KAFKA_SASL_PASSWORD}}`, блок выключен: локальный Kafka без SASL |
 | `tls.verify` | `false` | не задан |
-| `kafka_topic` | обязателен | `$ENV://KAFKA_TOPIC` |
+| `kafka_topic` | обязателен | `${{KAFKA_TOPIC}}` |
 | `producer_type` | `async` | `async`. Ещё `sync` |
 | `required_acks` | `1` | `1`. Второе допустимое значение: `-1` (все реплики) |
 | `key` | нет | не задан. Это ключ сообщения Kafka, не `X-App-Key` |

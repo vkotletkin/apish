@@ -1,6 +1,5 @@
 # Standalone YAML. APISIX перечитывает файл при изменении.
 # ${{VAR:=default}} подставляется из окружения процесса при загрузке.
-# $ENV://VAR читается плагином на каждом запросе (Keycloak и Kafka).
 # Полный разбор настроек: FULL.md
 
 # Одно приложение = один Consumer и один секрет X-App-Key.
@@ -140,14 +139,14 @@ plugin_configs:
       # https://apisix.apache.org/docs/apisix/plugins/kafka-logger/
       kafka-logger:
         brokers:
-          - host: $ENV://KAFKA_HOST
+          - host: ${{KAFKA_HOST}}
             port: ${{KAFKA_PORT:=9092}}
-            # Локальный Kafka без SASL. На проде раскомментировать и заполнить env.
+            # Локальный Kafka без SASL. На проде раскомментировать.
             # sasl_config:
             #   mechanism: PLAIN
-            #   user: $ENV://KAFKA_SASL_USERNAME
-            #   password: $ENV://KAFKA_SASL_PASSWORD
-        kafka_topic: $ENV://KAFKA_TOPIC
+            #   user: ${{KAFKA_SASL_USERNAME:=}}
+            #   password: ${{KAFKA_SASL_PASSWORD:=}}
+        kafka_topic: ${{KAFKA_TOPIC}}
         producer_type: async
         required_acks: 1
         # Версия 2 несёт timestamp сообщения. В схеме 3.21 значение по умолчанию — 1.
@@ -253,10 +252,10 @@ routes:
         hide_credentials: true
       # https://apisix.apache.org/docs/apisix/plugins/openid-connect/
       openid-connect:
-        client_id: $ENV://KEYCLOAK_CLIENT_ID
-        client_secret: $ENV://KEYCLOAK_CLIENT_SECRET
-        discovery: $ENV://KEYCLOAK_DISCOVERY
-        realm: $ENV://KEYCLOAK_REALM
+        client_id: ${{KEYCLOAK_CLIENT_ID}}
+        client_secret: "${{KEYCLOAK_CLIENT_SECRET}}"
+        discovery: "${{KEYCLOAK_DISCOVERY}}"
+        realm: ${{KEYCLOAK_REALM}}
         bearer_only: true
         use_jwks: true
         ssl_verify: ${{KEYCLOAK_SSL_VERIFY:=true}}
@@ -300,10 +299,10 @@ routes:
         query: x-app-key-not-in-query
         hide_credentials: true
       openid-connect:
-        client_id: $ENV://KEYCLOAK_CLIENT_ID
-        client_secret: $ENV://KEYCLOAK_CLIENT_SECRET
-        discovery: $ENV://KEYCLOAK_DISCOVERY
-        realm: $ENV://KEYCLOAK_REALM
+        client_id: ${{KEYCLOAK_CLIENT_ID}}
+        client_secret: "${{KEYCLOAK_CLIENT_SECRET}}"
+        discovery: "${{KEYCLOAK_DISCOVERY}}"
+        realm: ${{KEYCLOAK_REALM}}
         bearer_only: true
         use_jwks: true
         ssl_verify: ${{KEYCLOAK_SSL_VERIFY:=true}}

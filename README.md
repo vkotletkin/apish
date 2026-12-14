@@ -14,7 +14,7 @@ cp .env.example .env
 docker compose up -d
 ```
 
-После смены переменных из `${{...}}` в `apisix.yaml` (upstream, таймауты, `KEYCLOAK_SSL_VERIFY`, лимиты, коллектор) нужен перезапуск APISIX. Строки Keycloak и Kafka через `$ENV://` читаются из окружения процесса.
+После смены любой переменной из `${{...}}` нужен перезапуск APISIX. Правка самого YAML подхватывается без рестарта.
 
 Keycloak: у клиента Audience mapper, чтобы `aud` access token содержал `client_id`. Группы кладутся в claim `groups` (client scope Group Membership, `full.path=false`). Тот же claim ClickHouse читает как `groups_claim`, `expected_audience` равен `KEYCLOAK_CLIENT_ID`.
 
