@@ -1,8 +1,220 @@
-# File-driven standalone config. APISIX reloads this file when it changes.
-# Values with ${{VAR:=default}} are substituted from the process environment.
-# $ENV://VAR is resolved at request time by the plugin (Keycloak / Kafka strings).
+# Standalone YAML. APISIX перечитывает файл при изменении.
+# ${{VAR:=default}} подставляется из окружения процесса при загрузке.
+# $ENV://VAR читается плагином на каждом запросе (Keycloak и Kafka).
+# Полный разбор настроек: FULL.md
+
+# Одно приложение = один Consumer и один секрет X-App-Key.
+# Лимитов здесь нет: квота считается на маршруте по паре имя Consumer + sub JWT.
+# https://apisix.apache.org/docs/apisix/terminology/consumer/
+# https://apisix.apache.org/docs/apisix/plugins/key-auth/
+consumers:
+  - username: app-default
+    plugins:
+      key-auth:
+        # Секрет заголовка X-App-Key. На маршруте задаётся только имя заголовка.
+        key: ${{APP_DEFAULT_KEY:=change-me}}
+      # Другое ЧИСЛО квоты только для этого приложения. Пока выключено.
+      # key_type var и ключ http_x_consumer_sub: пользователи внутри приложения
+      # не делят один счётчик, а сам счётчик принадлежит этому Consumer.
+      # Внимание: тот же плагин на Consumer ЗАМЕНЯЕТ плагин маршрута для этого
+      # приложения, второго счётчика не будет.
+      # https://apisix.apache.org/docs/apisix/terminology/plugin/
+      # https://apisix.apache.org/docs/apisix/plugins/limit-count/
+      # https://apisix.apache.org/docs/apisix/plugins/limit-conn/
+      # limit-count:
+      #   count: 60
+      #   time_window: 60
+      #   key_type: var
+      #   key: http_x_consumer_sub
+      #   policy: local
+      #   rejected_code: 429
+      #   rejected_msg: rate limit exceeded
+      #   show_limit_quota_header: true
+      #   allow_degradation: false
+      # limit-conn:
+      #   conn: 8
+      #   burst: 0
+      #   default_conn_delay: 0.1
+      #   only_use_default_delay: true
+      #   key_type: var
+      #   key: http_x_consumer_sub
+      #   policy: local
+      #   rejected_code: 429
+      #   rejected_msg: too many concurrent queries
+      #   allow_degradation: false
+
+# Группа не используется. Лимит на группе — один общий счётчик на всех в группе,
+# и тот же плагин тоже заменил бы квоту маршрута.
+# Как включить: FULL.md, раздел «Consumer и группа».
+# https://apisix.apache.org/docs/apisix/terminology/consumer-group/
+# consumer_groups:
+#   - id: shared-quota
+#     plugins:
+#       limit-count:
+#         count: 60
+#         time_window: 60
+#         key_type: var
+#         key: http_x_consumer_sub
+#         policy: local
+#         rejected_code: 429
+#         rejected_msg: rate limit exceeded
+#         allow_degradation: false
+
+# Один upstream на запросы и на /ping, чтобы активная и пассивная проверки
+# были общими, а не копией на каждом маршруте.
+# https://apisix.apache.org/docs/apisix/terminology/upstream/
+# https://apisix.apache.org/docs/apisix/tutorials/health-check/
+upstreams:
+  - id: clickhouse
+    type: roundrobin
+    scheme: ${{CLICKHOUSE_SCHEME:=http}}
+    # Host в запросе к CH — адрес конкретной ноды, не имя шлюза.
+    pass_host: node
+    # Пока в nodes один хост, повтор только удлинит ошибку.
+    # После раскоментирования второй и третьей реплики поставьте retries
+    # на число запасных хостов (для трёх нод это 2).
+    retries: 0
+    timeout:
+      connect: 2
+      send: ${{UPSTREAM_SEND_TIMEOUT:=60}}
+      read: ${{UPSTREAM_READ_TIMEOUT:=300}}
+    nodes:
+      # Вес 1. Равные веса = равномерный round-robin.
+      # Вторая и третья строки — реплики ClickHouse, не поды шлюза.
+      # Round-robin по ним не создаёт отдельных счётчиков лимита.
+      "${{CLICKHOUSE_UPSTREAM:=clickhouse:8123}}": 1
+      # "clickhouse-2.internal:8123": 1
+      # "clickhouse-3.internal:8123": 1
+    checks:
+      # GET /ping без аутентификации, тело «Ok.» и статус 200.
+      # https://clickhouse.com/docs/interfaces/http
+      active:
+        type: http
+        http_path: /ping
+        timeout: 2
+        healthy:
+          interval: 5
+          http_statuses: [200]
+          successes: 1
+        unhealthy:
+          interval: 5
+          http_statuses: [502, 503, 504]
+          http_failures: 3
+          tcp_failures: 2
+          timeouts: 3
+      # 500 не считаем болезнью ноды: ошибка SQL у ClickHouse часто приходит
+      # как HTTP 500 с X-ClickHouse-Exception-Code. Иначе один кривой запрос
+      # вынет единственный хост из пула.
+      passive:
+        type: http
+        healthy:
+          http_statuses: [200]
+          successes: 5
+        unhealthy:
+          http_statuses: [502, 503, 504]
+          http_failures: 5
+          tcp_failures: 2
+          timeouts: 3
+
+# Общие для маршрута запросов журналы и трейсы. /ping сюда не входит,
+# чтобы проверка не писала запись в Kafka и не ела квоту.
+plugin_configs:
+  - id: clickhouse-query-log
+    plugins:
+      # https://apisix.apache.org/docs/apisix/plugins/opentelemetry/
+      opentelemetry:
+        sampler:
+          name: parent_base
+          options:
+            root:
+              name: trace_id_ratio
+              options:
+                fraction: ${{OTEL_SAMPLE_RATIO:=1}}
+        additional_attributes:
+          - consumer_name
+          - http_x_consumer_sub
+          - http_x_consumer_username
+          - http_x_request_id
+      # Тело ответа не пишем. Тело запроса (SQL в POST) выключено:
+      # текст из query string уже есть в поле query.
+      # https://apisix.apache.org/docs/apisix/plugins/kafka-logger/
+      kafka-logger:
+        brokers:
+          - host: $ENV://KAFKA_HOST
+            port: ${{KAFKA_PORT:=9092}}
+            # Локальный Kafka без SASL. На проде раскомментировать и заполнить env.
+            # sasl_config:
+            #   mechanism: PLAIN
+            #   user: $ENV://KAFKA_SASL_USERNAME
+            #   password: $ENV://KAFKA_SASL_PASSWORD
+        kafka_topic: $ENV://KAFKA_TOPIC
+        producer_type: async
+        required_acks: 1
+        # Версия 2 несёт timestamp сообщения. В схеме 3.21 значение по умолчанию — 1.
+        api_version: 2
+        # В 3.21 нет batch_max_size. producer_batch_num 1 не копит 200 записей.
+        producer_batch_num: 1
+        producer_time_linger: 1
+        include_req_body: false
+        # include_req_body: true
+        include_resp_body: false
+        log_format:
+          log_schema_version: "1"
+          time: $time_iso8601
+          msec: $msec
+          request_id: $http_x_request_id
+          trace_id: $opentelemetry_trace_id
+          span_id: $opentelemetry_span_id
+          consumer: $consumer_name
+          sub: $http_x_consumer_sub
+          username: $http_x_consumer_username
+          email: $http_x_consumer_email
+          groups: $http_x_consumer_groups
+          client_id: $http_x_consumer_client_id
+          client_ip: $remote_addr
+          client_port: $remote_port
+          scheme: $scheme
+          host: $host
+          uri: $uri
+          request_uri: $request_uri
+          args: $args
+          method: $request_method
+          database: $arg_database
+          query: $arg_query
+          query_id_arg: $arg_query_id
+          user_agent: $http_user_agent
+          referer: $http_referer
+          content_type: $content_type
+          status: $status
+          upstream_status: $upstream_status
+          upstream_addr: $upstream_addr
+          exception_code: $upstream_http_x_clickhouse_exception_code
+          summary: $upstream_http_x_clickhouse_summary
+          clickhouse_query_id: $upstream_http_x_clickhouse_query_id
+          request_time: $request_time
+          upstream_connect_time: $upstream_connect_time
+          upstream_header_time: $upstream_header_time
+          upstream_response_time: $upstream_response_time
+          bytes_received: $request_length
+          bytes_sent: $bytes_sent
+          body_bytes_sent: $body_bytes_sent
+          route_id: $route_id
+      # CORS выключен. Раскомментировать и строку cors в conf/config.yaml.
+      # Плагин на маршруте, не на Consumer: priority 4000, фаза rewrite,
+      # preflight OPTIONS не содержит X-App-Key.
+      # https://apisix.apache.org/docs/apisix/plugins/cors/
+      # cors:
+      #   allow_origins: "https://app.example.com"
+      #   allow_methods: "GET,POST,HEAD,OPTIONS"
+      #   allow_headers: "X-App-Key,Authorization,Content-Type,X-Request-Id"
+      #   expose_headers: "X-Request-Id"
+      #   max_age: 600
+      #   allow_credential: false
 
 routes:
+  # Проба процесса шлюза. Не ходит в ClickHouse и не требует ключ:
+  # liveness в k3s не должна рестартовать шлюз из-за мёртвого CH.
+  # https://apisix.apache.org/docs/apisix/plugins/mocking/
   - id: gateway-health
     name: gateway-health
     uri: /health
@@ -14,47 +226,32 @@ routes:
         response_status: 200
         content_type: text/plain
         response_example: "ok\n"
+    # Заглушка, чтобы схема маршрута была довольна. Запрос до неё не доходит.
     upstream:
       type: roundrobin
-      scheme: ${{CLICKHOUSE_SCHEME:=http}}
-      pass_host: node
       nodes:
-        "${{CLICKHOUSE_UPSTREAM:=clickhouse:8123}}": 1
+        "127.0.0.1:9": 1
 
+  # Тот же ключ и тот же JWT, что у запросов, но без лимита и без Kafka.
+  # Активная проверка шлюза ходит в CH напрямую (upstream.checks), не через этот URI.
   - id: clickhouse-ping
     name: clickhouse-ping
     uri: /ping
     priority: 10
-    methods: [GET]
+    methods: [GET, HEAD]
     plugins:
-      limit-count:
-        count: 60
-        time_window: 60
-        key_type: var
-        key: remote_addr
-        policy: local
-        rejected_code: 429
-        show_limit_quota_header: true
-    upstream:
-      type: roundrobin
-      scheme: ${{CLICKHOUSE_SCHEME:=http}}
-      pass_host: node
-      timeout:
-        connect: 2
-        send: ${{UPSTREAM_SEND_TIMEOUT:=60}}
-        read: ${{UPSTREAM_READ_TIMEOUT:=300}}
-      nodes:
-        "${{CLICKHOUSE_UPSTREAM:=clickhouse:8123}}": 1
-
-  - id: clickhouse-query
-    name: clickhouse-query
-    uri: /*
-    priority: 0
-    methods: [GET, POST, HEAD]
-    plugins:
-      request-id:
-        header_name: X-Request-Id
-        include_in_response: true
+      # priority 2600 > 2599 у openid-connect. Оба плагина в фазе rewrite,
+      # большее число выполняется раньше, поэтому чужой ключ не доходит до Keycloak.
+      # https://apisix.apache.org/docs/apisix/plugins/key-auth/
+      # https://apisix.apache.org/docs/apisix/terminology/plugin/
+      key-auth:
+        _meta:
+          priority: 2600
+        header: X-App-Key
+        # Иначе секрет принимался бы ещё и как ?apikey= (значение по умолчанию).
+        query: x-app-key-not-in-query
+        hide_credentials: true
+      # https://apisix.apache.org/docs/apisix/plugins/openid-connect/
       openid-connect:
         client_id: $ENV://KEYCLOAK_CLIENT_ID
         client_secret: $ENV://KEYCLOAK_CLIENT_SECRET
@@ -83,32 +280,88 @@ routes:
             path: [groups]
           - header: X-Consumer-Client-Id
             path: [azp]
+    upstream_id: clickhouse
+
+  - id: clickhouse-query
+    name: clickhouse-query
+    uri: /*
+    priority: 0
+    methods: [GET, POST, HEAD]
+    plugin_config_id: clickhouse-query-log
+    plugins:
+      # https://apisix.apache.org/docs/apisix/plugins/request-id/
+      request-id:
+        header_name: X-Request-Id
+        include_in_response: true
+      key-auth:
+        _meta:
+          priority: 2600
+        header: X-App-Key
+        query: x-app-key-not-in-query
+        hide_credentials: true
+      openid-connect:
+        client_id: $ENV://KEYCLOAK_CLIENT_ID
+        client_secret: $ENV://KEYCLOAK_CLIENT_SECRET
+        discovery: $ENV://KEYCLOAK_DISCOVERY
+        realm: $ENV://KEYCLOAK_REALM
+        bearer_only: true
+        use_jwks: true
+        ssl_verify: ${{KEYCLOAK_SSL_VERIFY:=true}}
+        set_access_token_header: false
+        set_id_token_header: false
+        set_userinfo_header: false
+        access_token_in_authorization_header: true
+        claim_validator:
+          audience:
+            claim: aud
+            required: true
+            match_with_client_id: true
+        upstream_headers:
+          - header: X-Consumer-Sub
+            path: [sub]
+          - header: X-Consumer-Username
+            path: [preferred_username]
+          - header: X-Consumer-Email
+            path: [email]
+          - header: X-Consumer-Groups
+            path: [groups]
+          - header: X-Consumer-Client-Id
+            path: [azp]
+      # Снимаем креды CH с клиента. Пользователь CH — это JWT в Authorization.
+      # https://apisix.apache.org/docs/apisix/plugins/proxy-rewrite/
       proxy-rewrite:
         headers:
           remove:
             - X-ClickHouse-User
             - X-ClickHouse-Key
+      # Квота пары «приложение + пользователь». Имя Consumer, не секрет ключа.
+      # Счётчик в памяти этого процесса. Ноды ClickHouse его не умножают.
+      # Несколько подов APISIX умножают: у каждого свой policy local.
+      # https://apisix.apache.org/docs/apisix/plugins/limit-count/
       limit-count:
         count: ${{RATE_LIMIT_COUNT:=60}}
         time_window: 60
-        key_type: var
-        key: http_x_consumer_sub
+        key_type: var_combination
+        key: "$consumer_name $http_x_consumer_sub"
         policy: local
         rejected_code: 429
         rejected_msg: rate limit exceeded
         show_limit_quota_header: true
         allow_degradation: false
+      # https://apisix.apache.org/docs/apisix/plugins/limit-conn/
       limit-conn:
         conn: ${{RATE_LIMIT_CONN:=8}}
         burst: 0
         default_conn_delay: 0.1
         only_use_default_delay: true
-        key_type: var
-        key: http_x_consumer_sub
+        key_type: var_combination
+        key: "$consumer_name $http_x_consumer_sub"
         policy: local
         rejected_code: 429
         rejected_msg: too many concurrent queries
         allow_degradation: false
+      # UI ClickHouse через шлюз не отдаём.
+      # https://apisix.apache.org/docs/apisix/plugins/uri-blocker/
       uri-blocker:
         block_rules:
           - ^/play$
@@ -116,84 +369,19 @@ routes:
           - ^/dashboard$
           - ^/dashboard/.*
         rejected_code: 403
-      opentelemetry:
-        sampler:
-          name: parent_base
-          options:
-            root:
-              name: trace_id_ratio
-              options:
-                fraction: ${{OTEL_SAMPLE_RATIO:=1}}
-        additional_attributes:
-          - http_x_consumer_sub
-          - http_x_consumer_username
-          - http_x_request_id
-      kafka-logger:
-        brokers:
-          - host: $ENV://KAFKA_HOST
-            port: ${{KAFKA_PORT:=9092}}
-        kafka_topic: $ENV://KAFKA_TOPIC
-        producer_type: async
-        required_acks: 1
-        api_version: 2
-        batch_max_size: 1
-        include_req_body: false
-        include_resp_body: false
-        log_format:
-          log_schema_version: "1"
-          time: $time_iso8601
-          request_id: $http_x_request_id
-          trace_id: $opentelemetry_trace_id
-          sub: $http_x_consumer_sub
-          username: $http_x_consumer_username
-          email: $http_x_consumer_email
-          groups: $http_x_consumer_groups
-          client_id: $http_x_consumer_client_id
-          client_ip: $remote_addr
-          method: $request_method
-          database: $arg_database
-          query: $arg_query
-          status: $status
-          upstream_status: $upstream_status
-          exception_code: $upstream_http_x_clickhouse_exception_code
-          summary: $upstream_http_x_clickhouse_summary
-          request_time: $request_time
-          upstream_response_time: $upstream_response_time
-          bytes_received: $request_length
-          bytes_sent: $bytes_sent
-    upstream:
-      type: roundrobin
-      scheme: ${{CLICKHOUSE_SCHEME:=http}}
-      pass_host: node
-      retries: 0
-      timeout:
-        connect: 2
-        send: ${{UPSTREAM_SEND_TIMEOUT:=60}}
-        read: ${{UPSTREAM_READ_TIMEOUT:=300}}
-      nodes:
-        "${{CLICKHOUSE_UPSTREAM:=clickhouse:8123}}": 1
-      checks:
-        active:
-          type: http
-          http_path: /ping
-          timeout: 2
-          healthy:
-            interval: 5
-            http_statuses: [200]
-            successes: 1
-          unhealthy:
-            interval: 5
-            http_statuses: [502, 503, 504]
-            http_failures: 3
-            tcp_failures: 2
-            timeouts: 3
+    upstream_id: clickhouse
 
 global_rules:
+  # prefer_name: в label route попадает имя маршрута. Дашборд 3.21 читает этот label.
+  # https://apisix.apache.org/docs/apisix/plugins/prometheus/
   - id: observability
     plugins:
       prometheus:
         prefer_name: true
 
+# Коллектор OTLP/HTTP. К адресу APISIX сам дописывает /v1/traces.
+# set_ngx_var нужен, чтобы $opentelemetry_trace_id попал в запись Kafka.
+# https://apisix.apache.org/docs/apisix/plugins/opentelemetry/
 plugin_metadata:
   - id: opentelemetry
     trace_id_source: x-request-id

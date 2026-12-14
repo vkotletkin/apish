@@ -5,7 +5,11 @@
 
 services:
   apisix:
+    # Стенд: метрики только с localhost, чтобы smoke.sh мог их прочитать.
+    ports:
+      - "127.0.0.1:9091:9091"
     environment:
+      APP_DEFAULT_KEY: local-app-key
       CLICKHOUSE_UPSTREAM: clickhouse-mock:8080
       CLICKHOUSE_SCHEME: http
       KEYCLOAK_DISCOVERY: http://keycloak:8080/realms/clickhouse/.well-known/openid-configuration
@@ -40,6 +44,7 @@ services:
   kafka:
     image: apache/kafka:4.3.0
     ports:
+      # Только стенд. В проде 9092 наружу не публиковать.
       - "9092:9092"
     environment:
       KAFKA_NODE_ID: 1

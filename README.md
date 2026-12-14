@@ -1,8 +1,8 @@
 # APISIX перед ClickHouse
 
-Один процесс APISIX 3.21 в режиме standalone: маршруты в [conf/apisix.yaml](conf/apisix.yaml), без etcd и без Admin UI. Правки в YAML подхватываются сами (раз в секунду).
+Один процесс APISIX 3.21 в режиме standalone: маршруты в [conf/apisix.yaml](conf/apisix.yaml), без etcd и без Admin UI. Правки в YAML подхватываются сами (раз в секунду). Почему каждая настройка такая и какие у неё ещё есть поля — в [FULL.md](FULL.md).
 
-Шлюз проверяет Keycloak JWT по JWKS и передаёт тот же `Authorization: Bearer` в HTTP-интерфейс ClickHouse. Нативный порт 9000 не проксируется. Права на SQL задаёт ClickHouse по claim `groups`. Шлюз ограничивает частоту и число одновременных запросов на каждый `sub` (`RATE_LIMIT_COUNT`, `RATE_LIMIT_CONN`).
+Шлюз сначала проверяет заголовок `X-App-Key` (Consumer `app-default` и копии под другие приложения), затем Keycloak JWT по JWKS и передаёт тот же `Authorization: Bearer` в HTTP-интерфейс ClickHouse. Нативный порт 9000 не проксируется. Права на SQL задаёт ClickHouse по claim `groups`. Частота и число одновременных запросов считаются по паре «приложение + `sub`» (`RATE_LIMIT_COUNT`, `RATE_LIMIT_CONN`). Ноды ClickHouse эту квоту не умножают.
 
 ## Запуск на ноде
 
@@ -41,7 +41,7 @@ SigNoz при первом старте качает маленький бина
 
 Трейсы APISIX сам отправляет на `SIGNOZ_OTLP_ENDPOINT` (OTLP/HTTP, к адресу дописывается `/v1/traces`). Метрики коллектор забирает сам с `:9091/apisix/prometheus/metrics`. Фрагмент job: [observability/signoz-scrape.yaml](observability/signoz-scrape.yaml). В локальном коллекторе job уже добавлен.
 
-В Kafka одна JSON-запись на запрос, без тела ответа. Кто спросил — `sub`, `username`, `groups` (как отдал openid-connect: массив групп в base64). Текст SQL в поле `query` только если он был в query string (`?query=`). `trace_id` в той же записи совпадает с трейсом в SigNoz.
+В Kafka одна JSON-запись на запрос, без тела ответа и без секрета `X-App-Key`. Кто спросил — `consumer`, `sub`, `username`, `groups` (как отдал openid-connect: массив групп в base64). Текст SQL в поле `query` только если он был в query string (`?query=`). `trace_id` в той же записи совпадает с трейсом в SigNoz.
 
 ## Офлайн
 

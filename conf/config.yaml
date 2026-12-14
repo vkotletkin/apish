@@ -1,13 +1,27 @@
-# APISIX 3.21 standalone. Routes live in conf/apisix.yaml.
+# APISIX 3.21 standalone. Маршруты, Consumers и upstream — в conf/apisix.yaml.
+# Режим data_plane + yaml: Admin API (9180) и etcd не поднимаются.
+# https://apisix.apache.org/docs/apisix/deployment-modes/
+
 apisix:
+  # Единственный клиентский порт. HTTPS 9443 не слушаем.
+  # https://apisix.apache.org/docs/apisix/configuration-guide/
   node_listen:
     - 9080
   enable_ipv6: false
   enable_server_tokens: false
+  # В 3.21 Control API по умолчанию включён и слушает 127.0.0.1:9090
+  # (apisix/cli/ops.lua на ветке release/3.21). Это не порт Kafka 9092.
+  # Выключаем явно, чтобы внутри пода не было лишнего HTTP.
+  # Если включать снова: control.ip только 127.0.0.1, наружу не публиковать.
+  # https://apisix.apache.org/docs/apisix/control-api/
+  enable_control: false
 
 nginx_config:
   error_log: /dev/stderr
   error_log_level: warn
+  # Список нужен только для $ENV:// внутри плагинов (значение читается на запросе).
+  # ${{VAR}} в apisix.yaml подставляется из окружения процесса при загрузке файла
+  # и в этот список не входит.
   envs:
     - KEYCLOAK_DISCOVERY
     - KEYCLOAK_CLIENT_ID
@@ -21,6 +35,9 @@ nginx_config:
     enable_access_log: false
     client_max_body_size: ${{CLIENT_MAX_BODY_SIZE:=64m}}
 
+# Allowlist. Плагин вне списка не загрузится, даже если он есть в apisix.yaml.
+# Порядок строк здесь не задаёт порядок выполнения: его задаёт priority плагина.
+# https://apisix.apache.org/docs/apisix/terminology/plugin/
 plugins:
   - request-id
   - opentelemetry
@@ -32,8 +49,20 @@ plugins:
   - limit-count
   - prometheus
   - kafka-logger
+  # key-auth: проверка заголовка X-App-Key до JWT.
+  # https://apisix.apache.org/docs/apisix/plugins/key-auth/
+  - key-auth
+  # cors выключен. Раскомментировать вместе с блоком cors в conf/apisix.yaml
+  # (plugin_config clickhouse-query-log). На Consumer CORS не вешать:
+  # preflight OPTIONS не несёт X-App-Key, а Consumer появляется только после key-auth.
+  # https://apisix.apache.org/docs/apisix/plugins/cors/
+  # - cors
 
 plugin_attr:
+  # Отдельный порт метрик, не клиентский 9080.
+  # ip 0.0.0.0 нужен, чтобы коллектор в другом поде или контейнере мог снять метрики.
+  # Наружу хоста этот порт не публикуем: см. docker-compose.yml и NetworkPolicy в k3s.
+  # https://apisix.apache.org/docs/apisix/plugins/prometheus/
   prometheus:
     export_uri: /apisix/prometheus/metrics
     metric_prefix: apisix_
@@ -43,6 +72,8 @@ plugin_attr:
       port: 9091
 
 deployment:
+  # data_plane + yaml: файл conf/apisix.yaml перечитывается сам, Admin API нет.
+  # https://apisix.apache.org/docs/apisix/stand-alone/
   role: data_plane
   role_data_plane:
     config_provider: yaml

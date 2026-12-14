@@ -21,6 +21,8 @@ fi
 health=$(curl -fsS http://127.0.0.1:9080/health)
 echo "health: $health"
 
+app_key=local-app-key
+
 unauth=$(curl -s -o /tmp/apisix-unauth.txt -w "%{http_code}" http://127.0.0.1:9080/)
 echo "no token: $unauth"
 if [ "$unauth" != "401" ]; then
@@ -51,7 +53,30 @@ if [ -z "$token" ]; then
 fi
 access_token=$(printf '%s' "$token" | python3 -c 'import json,sys; print(json.load(sys.stdin)["access_token"])')
 
+key_only=$(curl -s -o /tmp/apisix-key-only.txt -w "%{http_code}" \
+    -H "X-App-Key: $app_key" \
+    http://127.0.0.1:9080/)
+echo "app key only: $key_only"
+if [ "$key_only" != "401" ]; then
+    echo "expected 401 with app key and without JWT" >&2
+    cat /tmp/apisix-key-only.txt >&2
+    exit 1
+fi
+
+jwt_only=$(curl -s -o /tmp/apisix-jwt-only.txt -w "%{http_code}" \
+    -H "Authorization: Bearer $access_token" \
+    -H "Content-Type: text/plain" \
+    -d "SELECT 1" \
+    "http://127.0.0.1:9080/?query=SELECT%201")
+echo "jwt only: $jwt_only"
+if [ "$jwt_only" != "401" ]; then
+    echo "expected 401 with JWT and without app key" >&2
+    cat /tmp/apisix-jwt-only.txt >&2
+    exit 1
+fi
+
 query_status=$(curl -s -o /tmp/apisix-query.txt -w "%{http_code}" \
+    -H "X-App-Key: $app_key" \
     -H "Authorization: Bearer $access_token" \
     -H "Content-Type: text/plain" \
     -d "SELECT 1" \
@@ -99,8 +124,12 @@ for line in open("/tmp/apisix-kafka.txt"):
     rows.append(json.loads(line))
 row = next(item for item in rows if "SELECT 1" in item.get("query", ""))
 assert row["log_schema_version"] == "1"
-assert "response" not in row or "body" not in row.get("response", {})
+assert "resp_body" not in row
+assert "response" not in row
 assert row["username"] == "boris"
+assert row["consumer"] == "app-default"
+blob = json.dumps(row)
+assert "local-app-key" not in blob
 groups = row["groups"]
 try:
     decoded = base64.b64decode(groups).decode()

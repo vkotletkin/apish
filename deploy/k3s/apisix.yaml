@@ -1,0 +1,237 @@
+# Поды шлюза, не ноды ClickHouse. Ноды CH задаются в conf/apisix.yaml, upstream clickhouse.nodes.
+#
+# ConfigMap собирается из файлов репозитория, чтобы не держать вторую копию конфига:
+#   kubectl -n apisix create configmap apisix-conf \
+#     --from-file=config.yaml=conf/config.yaml \
+#     --from-file=apisix.yaml=conf/apisix.yaml
+# Секреты в Secret ниже заменить до выкладки. ${{VAR}} в apisix.yaml читает env пода.
+#
+# replicas: 3 — это три процесса APISIX. policy local у limit-count и limit-conn
+# хранит счётчик в памяти пода, поэтому три пода дают до трёх потолков одной пары
+# «приложение + sub». Ноды ClickHouse этот потолок не умножают.
+# Один процесс шлюза = ровно RATE_LIMIT_COUNT и RATE_LIMIT_CONN.
+# Общий счётчик на все поды — policy redis, см. FULL.md.
+
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: apisix
+---
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: apisix-gateway
+value: 1000000
+preemptionPolicy: PreemptLowerPriority
+globalDefault: false
+description: Шлюз запросов. При нехватке памяти на ноде kubelet сначала выбирает поды с меньшим приоритетом.
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: apisix-env
+  namespace: apisix
+type: Opaque
+stringData:
+  APP_DEFAULT_KEY: change-me
+  KEYCLOAK_CLIENT_SECRET: change-me
+  KAFKA_SASL_USERNAME: ""
+  KAFKA_SASL_PASSWORD: ""
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: apisix
+  namespace: apisix
+  labels:
+    app: apisix
+spec:
+  # Три пода шлюза на трёх нодах. Не путать с тремя репликами ClickHouse.
+  replicas: 3
+  selector:
+    matchLabels:
+      app: apisix
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 1
+      maxSurge: 0
+  template:
+    metadata:
+      labels:
+        app: apisix
+    spec:
+      priorityClassName: apisix-gateway
+      restartPolicy: Always
+      terminationGracePeriodSeconds: 30
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - labelSelector:
+                matchLabels:
+                  app: apisix
+              topologyKey: kubernetes.io/hostname
+      containers:
+        - name: apisix
+          image: apache/apisix:3.21.0-debian
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 9080
+            - name: metrics
+              containerPort: 9091
+          envFrom:
+            - secretRef:
+                name: apisix-env
+          env:
+            - name: CLICKHOUSE_UPSTREAM
+              value: clickhouse-1.internal:8123
+            - name: CLICKHOUSE_SCHEME
+              value: http
+            - name: UPSTREAM_READ_TIMEOUT
+              value: "300"
+            - name: UPSTREAM_SEND_TIMEOUT
+              value: "60"
+            - name: CLIENT_MAX_BODY_SIZE
+              value: 64m
+            - name: KEYCLOAK_DISCOVERY
+              value: https://keycloak.internal/realms/clickhouse/.well-known/openid-configuration
+            - name: KEYCLOAK_CLIENT_ID
+              value: clickhouse
+            - name: KEYCLOAK_REALM
+              value: clickhouse
+            - name: KEYCLOAK_SSL_VERIFY
+              value: "true"
+            - name: RATE_LIMIT_COUNT
+              value: "60"
+            - name: RATE_LIMIT_CONN
+              value: "8"
+            - name: KAFKA_HOST
+              value: kafka.internal
+            - name: KAFKA_PORT
+              value: "9092"
+            - name: KAFKA_TOPIC
+              value: clickhouse-gateway-access
+            - name: SIGNOZ_OTLP_ENDPOINT
+              value: signoz-collector.internal:4318
+            - name: OTEL_SAMPLE_RATIO
+              value: "1"
+          # requests = limits: QoS Guaranteed. kubelet при давке на ноде сначала
+          # убивает BestEffort и Burstable. Лимит памяти при этом сам является
+          # линией OOMKill: 1Gi — старт, поднять, если RSS упирается.
+          # Проба /health не ходит в ClickHouse, мёртвый CH шлюз не рестартует.
+          resources:
+            requests:
+              cpu: "1"
+              memory: 1Gi
+            limits:
+              cpu: "1"
+              memory: 1Gi
+          startupProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 2
+            failureThreshold: 30
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 5
+            timeoutSeconds: 2
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 2
+            failureThreshold: 3
+          volumeMounts:
+            - name: conf
+              mountPath: /usr/local/apisix/conf/config.yaml
+              subPath: config.yaml
+              readOnly: true
+            - name: conf
+              mountPath: /usr/local/apisix/conf/apisix.yaml
+              subPath: apisix.yaml
+              readOnly: true
+      volumes:
+        - name: conf
+          configMap:
+            name: apisix-conf
+---
+# Только 9080. externalTrafficPolicy Local сохраняет IP клиента в логах.
+# Нода без Ready-пода на этот NodePort пакеты выбрасывает: клиентам нужен
+# не один адрес, либо балансировщик, который проверяет порт.
+apiVersion: v1
+kind: Service
+metadata:
+  name: apisix
+  namespace: apisix
+  labels:
+    app: apisix
+spec:
+  type: NodePort
+  externalTrafficPolicy: Local
+  selector:
+    app: apisix
+  ports:
+    - name: http
+      port: 9080
+      targetPort: http
+      nodePort: 30080
+---
+# Метрики только внутри кластера. Не NodePort.
+apiVersion: v1
+kind: Service
+metadata:
+  name: apisix-metrics
+  namespace: apisix
+  labels:
+    app: apisix
+spec:
+  type: ClusterIP
+  selector:
+    app: apisix
+  ports:
+    - name: metrics
+      port: 9091
+      targetPort: metrics
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: apisix
+  namespace: apisix
+spec:
+  minAvailable: 2
+  selector:
+    matchLabels:
+      app: apisix
+---
+# Снаружи пода открыт только 9080. 9091 — из namespace с меткой ниже.
+# 9180 и control API в этом режиме не слушаются.
+# На namespace коллектора повесить метку apisix.apache.org/metrics-scrape=true.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: apisix
+  namespace: apisix
+spec:
+  podSelector:
+    matchLabels:
+      app: apisix
+  policyTypes:
+    - Ingress
+  ingress:
+    - ports:
+        - protocol: TCP
+          port: 9080
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              apisix.apache.org/metrics-scrape: "true"
+      ports:
+        - protocol: TCP
+          port: 9091

@@ -2,6 +2,7 @@
 # Add the job under receivers.prometheus.config.scrape_configs.
 # The metrics/prometheus pipeline in SigNoz 0.129 already consumes the
 # prometheus receiver. The collector must be able to open TCP to this host.
+# Port 9091 stays on the internal network. Do not publish it on a public address.
 
 scrape_configs:
   - job_name: apisix
